@@ -36,7 +36,8 @@ import {
   ZoomOut,
   Grid3X3,
   Ruler,
-  Move3D
+  Move3D,
+  X
 } from 'lucide-react';
 import { ChromePicker } from 'react-color';
 import QRCode from 'qrcode';
@@ -48,6 +49,7 @@ interface CanvasEditorProps {
   height: number;
   onSave?: (canvasData: any) => void;
   initialData?: any;
+  disabled?: boolean;
 }
 
 interface LayerItem {
@@ -63,16 +65,19 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   width = 200, 
   height = 120, 
   onSave,
-  initialData 
+  initialData,
+  disabled = false
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fabricCanvasRef = useRef<fabric.Canvas | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const colorPickerRef = useRef<HTMLDivElement>(null);
   
   // State management
   const [activeTool, setActiveTool] = useState('select');
   const [selectedObject, setSelectedObject] = useState<fabric.Object | null>(null);
   const [showColorPicker, setShowColorPicker] = useState(false);
+  const [colorPickerPosition, setColorPickerPosition] = useState({ top: 0, left: 0 });
   const [currentColor, setCurrentColor] = useState('#000000');
   const [fontSize, setFontSize] = useState(16);
   const [fontFamily, setFontFamily] = useState('Arial');
@@ -126,8 +131,48 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
       canvas.on('object:added', updateLayers);
       canvas.on('object:removed', updateLayers);
 
+      // Keyboard shortcuts
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (disabled) return;
+        
+        if (e.key === 'Delete' && selectedObject) {
+          deleteSelected();
+        } else if (e.ctrlKey || e.metaKey) {
+          switch (e.key) {
+            case 'z':
+              e.preventDefault();
+              undo();
+              break;
+            case 'y':
+              e.preventDefault();
+              redo();
+              break;
+            case 'd':
+              e.preventDefault();
+              duplicateSelected();
+              break;
+            case 's':
+              e.preventDefault();
+              saveCanvas();
+              break;
+          }
+        }
+        
+        if (e.key === 'Escape') {
+          canvas.discardActiveObject();
+          canvas.renderAll();
+          setSelectedObject(null);
+          setShowColorPicker(false);
+        }
+      };
+
+      document.addEventListener('keydown', handleKeyDown);
       fabricCanvasRef.current = canvas;
       saveState();
+
+      return () => {
+        document.removeEventListener('keydown', handleKeyDown);
+      };
     }
 
     return () => {
@@ -136,7 +181,64 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
         fabricCanvasRef.current = null;
       }
     };
-  }, [width, height]);
+  }, [width, height, disabled]);
+
+  // Handle color picker positioning
+  const handleColorPickerToggle = (event: React.MouseEvent) => {
+    if (disabled) return;
+    
+    if (!showColorPicker) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      const pickerWidth = 225; // ChromePicker width
+      const pickerHeight = 300; // ChromePicker height
+      
+      let left = rect.left;
+      let top = rect.bottom + 5;
+      
+      // Check if picker would go off-screen horizontally
+      if (left + pickerWidth > viewportWidth) {
+        left = viewportWidth - pickerWidth - 10;
+      }
+      
+      // Check if picker would go off-screen vertically
+      if (top + pickerHeight > viewportHeight) {
+        top = rect.top - pickerHeight - 5;
+      }
+      
+      // Ensure picker doesn't go above viewport
+      if (top < 10) {
+        top = 10;
+      }
+      
+      // Ensure picker doesn't go left of viewport
+      if (left < 10) {
+        left = 10;
+      }
+      
+      setColorPickerPosition({ top, left });
+    }
+    
+    setShowColorPicker(!showColorPicker);
+  };
+
+  // Close color picker when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (colorPickerRef.current && !colorPickerRef.current.contains(event.target as Node)) {
+        setShowColorPicker(false);
+      }
+    };
+
+    if (showColorPicker) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [showColorPicker]);
 
   // Handle object selection
   const handleSelection = useCallback((e: fabric.IEvent) => {
@@ -155,7 +257,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   // Save canvas state for undo/redo
   const saveState = useCallback(() => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     
     const state = JSON.stringify(fabricCanvasRef.current.toJSON());
     const newHistory = history.slice(0, historyIndex + 1);
@@ -167,29 +269,29 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
     
     setHistory(newHistory);
     setHistoryIndex(newHistory.length - 1);
-  }, [history, historyIndex]);
+  }, [history, historyIndex, disabled]);
 
   // Undo function
   const undo = useCallback(() => {
-    if (historyIndex > 0 && fabricCanvasRef.current) {
-      const prevState = history[historyIndex - 1];
-      fabricCanvasRef.current.loadFromJSON(prevState, () => {
-        fabricCanvasRef.current?.renderAll();
-        setHistoryIndex(historyIndex - 1);
-      });
-    }
-  }, [history, historyIndex]);
+    if (disabled || historyIndex <= 0 || !fabricCanvasRef.current) return;
+    
+    const prevState = history[historyIndex - 1];
+    fabricCanvasRef.current.loadFromJSON(prevState, () => {
+      fabricCanvasRef.current?.renderAll();
+      setHistoryIndex(historyIndex - 1);
+    });
+  }, [history, historyIndex, disabled]);
 
   // Redo function
   const redo = useCallback(() => {
-    if (historyIndex < history.length - 1 && fabricCanvasRef.current) {
-      const nextState = history[historyIndex + 1];
-      fabricCanvasRef.current.loadFromJSON(nextState, () => {
-        fabricCanvasRef.current?.renderAll();
-        setHistoryIndex(historyIndex + 1);
-      });
-    }
-  }, [history, historyIndex]);
+    if (disabled || historyIndex >= history.length - 1 || !fabricCanvasRef.current) return;
+    
+    const nextState = history[historyIndex + 1];
+    fabricCanvasRef.current.loadFromJSON(nextState, () => {
+      fabricCanvasRef.current?.renderAll();
+      setHistoryIndex(historyIndex + 1);
+    });
+  }, [history, historyIndex, disabled]);
 
   // Add grid to canvas
   const addGrid = (canvas: fabric.Canvas) => {
@@ -243,7 +345,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   // Tool functions
   const addText = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     
     const text = new fabric.IText('Texto de ejemplo', {
       left: 50,
@@ -261,7 +363,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const addRectangle = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     
     const rect = new fabric.Rect({
       left: 50,
@@ -280,7 +382,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const addCircle = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     
     const circle = new fabric.Circle({
       left: 50,
@@ -298,7 +400,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const addLine = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     
     const line = new fabric.Line([50, 50, 150, 50], {
       stroke: currentColor,
@@ -312,7 +414,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const addQRCode = async () => {
-    if (!fabricCanvasRef.current || !qrText.trim()) {
+    if (!fabricCanvasRef.current || !qrText.trim() || disabled) {
       toast.error('Ingresa el texto para el código QR');
       return;
     }
@@ -351,7 +453,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const addBarcode = () => {
-    if (!fabricCanvasRef.current || !barcodeText.trim()) {
+    if (!fabricCanvasRef.current || !barcodeText.trim() || disabled) {
       toast.error('Ingresa el texto para el código de barras');
       return;
     }
@@ -393,6 +495,8 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (disabled) return;
+    
     const file = event.target.files?.[0];
     if (!file || !fabricCanvasRef.current) return;
     
@@ -429,7 +533,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   // Object manipulation functions
   const deleteSelected = () => {
-    if (!fabricCanvasRef.current || !selectedObject) return;
+    if (!fabricCanvasRef.current || !selectedObject || disabled) return;
     
     fabricCanvasRef.current.remove(selectedObject);
     setSelectedObject(null);
@@ -437,7 +541,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const duplicateSelected = () => {
-    if (!fabricCanvasRef.current || !selectedObject) return;
+    if (!fabricCanvasRef.current || !selectedObject || disabled) return;
     
     selectedObject.clone((cloned: fabric.Object) => {
       cloned.set({
@@ -452,14 +556,14 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const bringToFront = () => {
-    if (!fabricCanvasRef.current || !selectedObject) return;
+    if (!fabricCanvasRef.current || !selectedObject || disabled) return;
     
     fabricCanvasRef.current.bringToFront(selectedObject);
     saveState();
   };
 
   const sendToBack = () => {
-    if (!fabricCanvasRef.current || !selectedObject) return;
+    if (!fabricCanvasRef.current || !selectedObject || disabled) return;
     
     fabricCanvasRef.current.sendToBack(selectedObject);
     saveState();
@@ -467,7 +571,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   // Text formatting functions
   const updateTextProperty = (property: string, value: any) => {
-    if (!selectedObject || (selectedObject.type !== 'i-text' && selectedObject.type !== 'text')) return;
+    if (!selectedObject || (selectedObject.type !== 'i-text' && selectedObject.type !== 'text') || disabled) return;
     
     const textObj = selectedObject as fabric.IText;
     textObj.set(property, value);
@@ -476,33 +580,34 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const toggleBold = () => {
-    if (!selectedObject) return;
+    if (!selectedObject || disabled) return;
     const textObj = selectedObject as fabric.IText;
     const currentWeight = textObj.fontWeight;
     updateTextProperty('fontWeight', currentWeight === 'bold' ? 'normal' : 'bold');
   };
 
   const toggleItalic = () => {
-    if (!selectedObject) return;
+    if (!selectedObject || disabled) return;
     const textObj = selectedObject as fabric.IText;
     const currentStyle = textObj.fontStyle;
     updateTextProperty('fontStyle', currentStyle === 'italic' ? 'normal' : 'italic');
   };
 
   const toggleUnderline = () => {
-    if (!selectedObject) return;
+    if (!selectedObject || disabled) return;
     const textObj = selectedObject as fabric.IText;
     const currentUnderline = textObj.underline;
     updateTextProperty('underline', !currentUnderline);
   };
 
   const setTextAlign = (align: string) => {
+    if (disabled) return;
     updateTextProperty('textAlign', align);
   };
 
   // Canvas controls
   const zoomIn = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     const newZoom = Math.min(zoom + 25, 400);
     setZoom(newZoom);
     fabricCanvasRef.current.setZoom(newZoom / 100);
@@ -510,7 +615,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const zoomOut = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     const newZoom = Math.max(zoom - 25, 25);
     setZoom(newZoom);
     fabricCanvasRef.current.setZoom(newZoom / 100);
@@ -518,7 +623,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const resetZoom = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     setZoom(100);
     fabricCanvasRef.current.setZoom(1);
     fabricCanvasRef.current.renderAll();
@@ -526,7 +631,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   // Export functions
   const exportAsImage = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     
     const dataURL = fabricCanvasRef.current.toDataURL({
       format: 'png',
@@ -538,14 +643,15 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
     link.download = 'etiqueta.png';
     link.href = dataURL;
     link.click();
+    
+    toast.success('Imagen exportada exitosamente');
   };
 
   const saveCanvas = () => {
-    if (!fabricCanvasRef.current) return;
+    if (!fabricCanvasRef.current || disabled) return;
     
     const canvasData = fabricCanvasRef.current.toJSON();
     onSave?.(canvasData);
-    toast.success('Canvas guardado');
   };
 
   // Tools array
@@ -559,18 +665,19 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
   ];
 
   return (
-    <div className="flex h-full bg-gray-100 dark:bg-gray-900">
+    <div className={`flex h-full bg-gray-100 dark:bg-gray-900 ${disabled ? 'pointer-events-none opacity-60' : ''}`}>
       {/* Left Toolbar */}
       <div className="w-16 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 flex flex-col items-center py-4 space-y-2">
         {tools.map((tool) => (
           <button
             key={tool.id}
             onClick={tool.action}
+            disabled={disabled}
             className={`p-3 rounded-lg transition-colors ${
               activeTool === tool.id 
                 ? 'bg-primary-100 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400' 
                 : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
-            }`}
+            } disabled:opacity-50 disabled:cursor-not-allowed`}
             title={tool.name}
           >
             {tool.icon}
@@ -588,13 +695,25 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-sm text-gray-600 dark:text-gray-400">Zoom: {zoom}%</span>
                 <div className="flex space-x-1">
-                  <button onClick={zoomOut} className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                  <button 
+                    onClick={zoomOut} 
+                    disabled={disabled}
+                    className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded disabled:opacity-50"
+                  >
                     <ZoomOut className="h-4 w-4" />
                   </button>
-                  <button onClick={resetZoom} className="px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                  <button 
+                    onClick={resetZoom} 
+                    disabled={disabled}
+                    className="px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-700 rounded disabled:opacity-50"
+                  >
                     {zoom}%
                   </button>
-                  <button onClick={zoomIn} className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                  <button 
+                    onClick={zoomIn} 
+                    disabled={disabled}
+                    className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded disabled:opacity-50"
+                  >
                     <ZoomIn className="h-4 w-4" />
                   </button>
                 </div>
@@ -603,13 +722,15 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
               <div className="flex space-x-2">
                 <button
                   onClick={() => setShowGrid(!showGrid)}
-                  className={`flex-1 p-2 rounded text-sm ${showGrid ? 'bg-primary-100 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400' : 'bg-gray-100 dark:bg-gray-700'}`}
+                  disabled={disabled}
+                  className={`flex-1 p-2 rounded text-sm disabled:opacity-50 ${showGrid ? 'bg-primary-100 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400' : 'bg-gray-100 dark:bg-gray-700'}`}
                 >
                   <Grid3X3 className="h-4 w-4 mx-auto" />
                 </button>
                 <button
                   onClick={() => setShowRulers(!showRulers)}
-                  className={`flex-1 p-2 rounded text-sm ${showRulers ? 'bg-primary-100 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400' : 'bg-gray-100 dark:bg-gray-700'}`}
+                  disabled={disabled}
+                  className={`flex-1 p-2 rounded text-sm disabled:opacity-50 ${showRulers ? 'bg-primary-100 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400' : 'bg-gray-100 dark:bg-gray-700'}`}
                 >
                   <Ruler className="h-4 w-4 mx-auto" />
                 </button>
@@ -626,11 +747,13 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
                 value={qrText}
                 onChange={(e) => setQrText(e.target.value)}
                 placeholder="Texto o URL para QR"
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                disabled={disabled}
+                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white disabled:opacity-50"
               />
               <button
                 onClick={addQRCode}
-                className="w-full bg-primary-600 hover:bg-primary-700 text-white py-2 px-3 rounded-lg text-sm flex items-center justify-center"
+                disabled={disabled}
+                className="w-full bg-primary-600 hover:bg-primary-700 disabled:bg-primary-400 text-white py-2 px-3 rounded-lg text-sm flex items-center justify-center"
               >
                 <QrCode className="h-4 w-4 mr-2" />
                 Agregar QR
@@ -645,7 +768,8 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
               <select
                 value={barcodeFormat}
                 onChange={(e) => setBarcodeFormat(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                disabled={disabled}
+                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white disabled:opacity-50"
               >
                 {barcodeFormats.map(format => (
                   <option key={format.value} value={format.value}>{format.label}</option>
@@ -656,11 +780,13 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
                 value={barcodeText}
                 onChange={(e) => setBarcodeText(e.target.value)}
                 placeholder="Texto para código de barras"
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                disabled={disabled}
+                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white disabled:opacity-50"
               />
               <button
                 onClick={addBarcode}
-                className="w-full bg-secondary-600 hover:bg-secondary-700 text-white py-2 px-3 rounded-lg text-sm flex items-center justify-center"
+                disabled={disabled}
+                className="w-full bg-secondary-600 hover:bg-secondary-700 disabled:bg-secondary-400 text-white py-2 px-3 rounded-lg text-sm flex items-center justify-center"
               >
                 <BarcodeIcon className="h-4 w-4 mr-2" />
                 Agregar Código
@@ -681,7 +807,8 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
                       setFontFamily(e.target.value);
                       updateTextProperty('fontFamily', e.target.value);
                     }}
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                    disabled={disabled}
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white disabled:opacity-50"
                   >
                     {fontOptions.map(font => (
                       <option key={font} value={font}>{font}</option>
@@ -701,7 +828,8 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
                       setFontSize(size);
                       updateTextProperty('fontSize', size);
                     }}
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                    disabled={disabled}
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white disabled:opacity-50"
                   />
                 </div>
 
@@ -710,19 +838,22 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
                   <div className="flex space-x-1">
                     <button
                       onClick={toggleBold}
-                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      disabled={disabled}
+                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                     >
                       <Bold className="h-4 w-4" />
                     </button>
                     <button
                       onClick={toggleItalic}
-                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      disabled={disabled}
+                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                     >
                       <Italic className="h-4 w-4" />
                     </button>
                     <button
                       onClick={toggleUnderline}
-                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      disabled={disabled}
+                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                     >
                       <Underline className="h-4 w-4" />
                     </button>
@@ -734,25 +865,29 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
                   <div className="flex space-x-1">
                     <button
                       onClick={() => setTextAlign('left')}
-                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      disabled={disabled}
+                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                     >
                       <AlignLeft className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => setTextAlign('center')}
-                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      disabled={disabled}
+                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                     >
                       <AlignCenter className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => setTextAlign('right')}
-                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      disabled={disabled}
+                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                     >
                       <AlignRight className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => setTextAlign('justify')}
-                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      disabled={disabled}
+                      className="p-2 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                     >
                       <AlignJustify className="h-4 w-4" />
                     </button>
@@ -767,38 +902,14 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Color</h3>
             <div className="space-y-2">
               <button
-                onClick={() => setShowColorPicker(!showColorPicker)}
-                className="w-full h-10 border border-gray-300 dark:border-gray-600 rounded-lg flex items-center px-3"
+                onClick={handleColorPickerToggle}
+                disabled={disabled}
+                className="w-full h-10 border border-gray-300 dark:border-gray-600 rounded-lg flex items-center px-3 disabled:opacity-50"
                 style={{ backgroundColor: currentColor }}
               >
                 <Palette className="h-4 w-4 mr-2 text-white" />
                 <span className="text-white text-sm">{currentColor}</span>
               </button>
-              
-              {showColorPicker && (
-                <div className="absolute z-10">
-                  <ChromePicker
-                    color={currentColor}
-                    onChange={(color) => {
-                      setCurrentColor(color.hex);
-                      if (selectedObject) {
-                        if (selectedObject.type === 'i-text' || selectedObject.type === 'text') {
-                          updateTextProperty('fill', color.hex);
-                        } else {
-                          selectedObject.set('fill', color.hex);
-                          fabricCanvasRef.current?.renderAll();
-                        }
-                      }
-                    }}
-                  />
-                  <button
-                    onClick={() => setShowColorPicker(false)}
-                    className="mt-2 w-full bg-gray-600 text-white py-1 px-3 rounded text-sm"
-                  >
-                    Cerrar
-                  </button>
-                </div>
-              )}
             </div>
           </div>
 
@@ -809,28 +920,32 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   onClick={duplicateSelected}
-                  className="p-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded text-sm flex items-center justify-center"
+                  disabled={disabled}
+                  className="p-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded text-sm flex items-center justify-center disabled:opacity-50"
                 >
                   <Copy className="h-4 w-4 mr-1" />
                   Duplicar
                 </button>
                 <button
                   onClick={deleteSelected}
-                  className="p-2 bg-red-100 dark:bg-red-900/30 hover:bg-red-200 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 rounded text-sm flex items-center justify-center"
+                  disabled={disabled}
+                  className="p-2 bg-red-100 dark:bg-red-900/30 hover:bg-red-200 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 rounded text-sm flex items-center justify-center disabled:opacity-50"
                 >
                   <Trash2 className="h-4 w-4 mr-1" />
                   Eliminar
                 </button>
                 <button
                   onClick={bringToFront}
-                  className="p-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded text-sm flex items-center justify-center"
+                  disabled={disabled}
+                  className="p-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded text-sm flex items-center justify-center disabled:opacity-50"
                 >
                   <Move3D className="h-4 w-4 mr-1" />
                   Al frente
                 </button>
                 <button
                   onClick={sendToBack}
-                  className="p-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded text-sm flex items-center justify-center"
+                  disabled={disabled}
+                  className="p-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded text-sm flex items-center justify-center disabled:opacity-50"
                 >
                   <Move3D className="h-4 w-4 mr-1" />
                   Atrás
@@ -848,14 +963,14 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
           <div className="flex items-center space-x-2">
             <button
               onClick={undo}
-              disabled={historyIndex <= 0}
+              disabled={historyIndex <= 0 || disabled}
               className="p-2 text-gray-600 dark:text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors disabled:opacity-50"
             >
               <Undo className="h-4 w-4" />
             </button>
             <button
               onClick={redo}
-              disabled={historyIndex >= history.length - 1}
+              disabled={historyIndex >= history.length - 1 || disabled}
               className="p-2 text-gray-600 dark:text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors disabled:opacity-50"
             >
               <Redo className="h-4 w-4" />
@@ -865,14 +980,16 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
           <div className="flex items-center space-x-2">
             <button
               onClick={saveCanvas}
-              className="px-4 py-2 bg-secondary-600 hover:bg-secondary-700 text-white rounded-lg font-medium transition-colors flex items-center"
+              disabled={disabled}
+              className="px-4 py-2 bg-secondary-600 hover:bg-secondary-700 disabled:bg-secondary-400 text-white rounded-lg font-medium transition-colors flex items-center"
             >
               <Save className="h-4 w-4 mr-2" />
               Guardar
             </button>
             <button
               onClick={exportAsImage}
-              className="px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-medium transition-colors flex items-center"
+              disabled={disabled}
+              className="px-4 py-2 bg-primary-600 hover:bg-primary-700 disabled:bg-primary-400 text-white rounded-lg font-medium transition-colors flex items-center"
             >
               <Download className="h-4 w-4 mr-2" />
               Exportar
@@ -904,41 +1021,95 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
           <div>
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Capas</h3>
             <div className="space-y-2">
-              {layers.map((layer, index) => (
-                <div
-                  key={layer.id}
-                  className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-700 rounded-lg"
-                >
-                  <div className="flex items-center space-x-2">
+              {layers.length === 0 ? (
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-4">
+                  No hay elementos en el canvas
+                </p>
+              ) : (
+                layers.map((layer, index) => (
+                  <div
+                    key={layer.id}
+                    className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-700 rounded-lg"
+                  >
+                    <div className="flex items-center space-x-2">
+                      <button
+                        onClick={() => {
+                          if (!disabled) {
+                            layer.object.set('visible', !layer.visible);
+                            fabricCanvasRef.current?.renderAll();
+                            updateLayers();
+                          }
+                        }}
+                        disabled={disabled}
+                        className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 disabled:opacity-50"
+                      >
+                        {layer.visible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                      </button>
+                      <span className="text-sm text-gray-900 dark:text-white truncate">
+                        {layer.name}
+                      </span>
+                    </div>
                     <button
                       onClick={() => {
-                        layer.object.set('visible', !layer.visible);
-                        fabricCanvasRef.current?.renderAll();
-                        updateLayers();
+                        if (!disabled) {
+                          layer.object.set('selectable', layer.locked);
+                          updateLayers();
+                        }
                       }}
-                      className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                      disabled={disabled}
+                      className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 disabled:opacity-50"
                     >
-                      {layer.visible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                      {layer.locked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
                     </button>
-                    <span className="text-sm text-gray-900 dark:text-white truncate">
-                      {layer.name}
-                    </span>
                   </div>
-                  <button
-                    onClick={() => {
-                      layer.object.set('selectable', layer.locked);
-                      updateLayers();
-                    }}
-                    className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-                  >
-                    {layer.locked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
-                  </button>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         </div>
       </div>
+
+      {/* Color Picker Portal */}
+      {showColorPicker && (
+        <div
+          ref={colorPickerRef}
+          className="fixed z-50"
+          style={{
+            top: `${colorPickerPosition.top}px`,
+            left: `${colorPickerPosition.left}px`,
+          }}
+        >
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-2xl border border-gray-200 dark:border-gray-700 p-3">
+            <div className="flex items-center justify-between mb-3">
+              <h4 className="text-sm font-semibold text-gray-900 dark:text-white">
+                Selector de Color
+              </h4>
+              <button
+                onClick={() => setShowColorPicker(false)}
+                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <ChromePicker
+              color={currentColor}
+              onChange={(color) => {
+                setCurrentColor(color.hex);
+                if (selectedObject) {
+                  if (selectedObject.type === 'i-text' || selectedObject.type === 'text') {
+                    updateTextProperty('fill', color.hex);
+                  } else {
+                    selectedObject.set('fill', color.hex);
+                    fabricCanvasRef.current?.renderAll();
+                    saveState();
+                  }
+                }
+              }}
+              disableAlpha={true}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Hidden file input */}
       <input
@@ -947,6 +1118,7 @@ const CanvasEditor: React.FC<CanvasEditorProps> = ({
         accept="image/*"
         onChange={handleImageUpload}
         className="hidden"
+        disabled={disabled}
       />
     </div>
   );

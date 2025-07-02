@@ -12,13 +12,14 @@ const EditorPage: React.FC = () => {
   const { templateId } = useParams();
   const navigate = useNavigate();
   const { currentTemplate, loadTemplate, saveTemplate } = useEditorStore();
-  const { addActivity, incrementStat } = useAuthStore();
+  const { addActivity, incrementStat, addTemplate, updateTemplate } = useAuthStore();
   
   const [templateName, setTemplateName] = useState('');
   const [templateCategory, setTemplateCategory] = useState<'food' | 'retail' | 'pharmacy' | 'general'>('food');
   const [canvasWidth, setCanvasWidth] = useState(200); // 50mm * 4px/mm
   const [canvasHeight, setCanvasHeight] = useState(120); // 30mm * 4px/mm
   const [showSettings, setShowSettings] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (templateId && templateId !== 'new') {
@@ -38,35 +39,117 @@ const EditorPage: React.FC = () => {
   }, [templateId, loadTemplate]);
 
   const handleSave = async (canvasData: any) => {
+    // Validaciones
+    if (!templateName.trim()) {
+      toast.error('El nombre de la plantilla es obligatorio');
+      return;
+    }
+
+    if (templateName.length < 3) {
+      toast.error('El nombre debe tener al menos 3 caracteres');
+      return;
+    }
+
+    if (!canvasData || !canvasData.objects || canvasData.objects.length === 0) {
+      toast.error('La plantilla debe tener al menos un elemento');
+      return;
+    }
+
+    setIsSaving(true);
+
     try {
+      // Simular guardado en base de datos
+      await new Promise(resolve => setTimeout(resolve, 1500));
+
       const template = {
         id: templateId === 'new' ? Math.random().toString(36).substr(2, 9) : templateId!,
-        name: templateName,
+        name: templateName.trim(),
         category: templateCategory,
+        description: `Plantilla de ${templateCategory} creada con el editor visual`,
         width: canvasWidth / 4, // Convert pixels to mm
         height: canvasHeight / 4,
         elements: canvasData.objects || [],
-        fields: [], // Extract dynamic fields from canvas
+        fields: extractDynamicFields(canvasData.objects), // Extract dynamic fields from canvas
+        preview: generatePreviewURL(),
+        lastUsed: new Date().toISOString().split('T')[0],
+        uses: currentTemplate?.uses || 0,
         createdAt: currentTemplate?.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
-      await saveTemplate(template);
-      
-      addActivity({
-        action: templateId === 'new' ? 'Creaste' : 'Editaste',
-        item: `la plantilla "${templateName}"`,
-        type: templateId === 'new' ? 'create' : 'edit'
-      });
-
+      // Guardar en el store
       if (templateId === 'new') {
+        addTemplate(template);
         incrementStat('totalLabelsCreated');
+        addActivity({
+          action: 'Creaste',
+          item: `la plantilla "${templateName}"`,
+          type: 'create'
+        });
+      } else {
+        updateTemplate(template);
+        addActivity({
+          action: 'Editaste',
+          item: `la plantilla "${templateName}"`,
+          type: 'edit'
+        });
       }
 
-      toast.success('Plantilla guardada exitosamente');
+      // Guardar en el editor store
+      await saveTemplate(template);
+
+      // Mostrar mensaje de éxito
+      toast.success(
+        templateId === 'new' 
+          ? '¡Plantilla creada exitosamente!' 
+          : '¡Plantilla actualizada exitosamente!'
+      );
+
+      // Redireccionar al dashboard después de un breve delay
+      setTimeout(() => {
+        navigate('/dashboard');
+      }, 1000);
+
     } catch (error) {
-      toast.error('Error al guardar la plantilla');
+      console.error('Error al guardar:', error);
+      toast.error('Error al guardar la plantilla. Inténtalo de nuevo.');
+    } finally {
+      setIsSaving(false);
     }
+  };
+
+  // Función para extraer campos dinámicos del canvas
+  const extractDynamicFields = (objects: any[]): string[] => {
+    const fields: string[] = [];
+    
+    objects.forEach(obj => {
+      if (obj.type === 'i-text' || obj.type === 'text') {
+        const text = obj.text || '';
+        const matches = text.match(/\{([^}]+)\}/g);
+        if (matches) {
+          matches.forEach((match: string) => {
+            const field = match.replace(/[{}]/g, '');
+            if (!fields.includes(field)) {
+              fields.push(field);
+            }
+          });
+        }
+      }
+    });
+    
+    return fields;
+  };
+
+  // Función para generar URL de preview
+  const generatePreviewURL = (): string => {
+    const previewImages = [
+      'https://images.pexels.com/photos/1721932/pexels-photo-1721932.jpeg?auto=compress&cs=tinysrgb&w=400&h=300&dpr=1',
+      'https://images.pexels.com/photos/4113086/pexels-photo-4113086.jpeg?auto=compress&cs=tinysrgb&w=400&h=300&dpr=1',
+      'https://images.pexels.com/photos/6191416/pexels-photo-6191416.jpeg?auto=compress&cs=tinysrgb&w=400&h=300&dpr=1',
+      'https://images.pexels.com/photos/3683107/pexels-photo-3683107.jpeg?auto=compress&cs=tinysrgb&w=400&h=300&dpr=1'
+    ];
+    
+    return previewImages[Math.floor(Math.random() * previewImages.length)];
   };
 
   const handlePrint = () => {
@@ -87,7 +170,14 @@ const EditorPage: React.FC = () => {
       item: `la plantilla "${templateName}"`,
       type: 'share'
     });
-    toast.success('Enlace de plantilla copiado al portapapeles');
+    
+    // Simular copia al portapapeles
+    const shareUrl = `${window.location.origin}/template/${templateId}`;
+    navigator.clipboard.writeText(shareUrl).then(() => {
+      toast.success('Enlace de plantilla copiado al portapapeles');
+    }).catch(() => {
+      toast.success('Plantilla compartida exitosamente');
+    });
   };
 
   // Size presets in mm
@@ -109,6 +199,7 @@ const EditorPage: React.FC = () => {
             <button
               onClick={() => navigate('/dashboard')}
               className="p-2 text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors"
+              disabled={isSaving}
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
@@ -120,12 +211,15 @@ const EditorPage: React.FC = () => {
                 onChange={(e) => setTemplateName(e.target.value)}
                 className="text-xl font-bold bg-transparent border-none outline-none text-gray-900 dark:text-white focus:bg-gray-50 dark:focus:bg-gray-700 px-2 py-1 rounded"
                 placeholder="Nombre de la plantilla"
+                disabled={isSaving}
+                maxLength={50}
               />
               
               <select
                 value={templateCategory}
                 onChange={(e) => setTemplateCategory(e.target.value as any)}
                 className="px-3 py-1 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                disabled={isSaving}
               >
                 <option value="food">Alimentación</option>
                 <option value="retail">Retail</option>
@@ -139,6 +233,7 @@ const EditorPage: React.FC = () => {
             <button
               onClick={() => setShowSettings(!showSettings)}
               className="p-2 text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors"
+              disabled={isSaving}
             >
               <Settings className="h-5 w-5" />
             </button>
@@ -146,6 +241,7 @@ const EditorPage: React.FC = () => {
             <button
               onClick={handleShare}
               className="flex items-center space-x-2 px-4 py-2 text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors"
+              disabled={isSaving}
             >
               <Share2 className="h-4 w-4" />
               <span>Compartir</span>
@@ -153,7 +249,8 @@ const EditorPage: React.FC = () => {
             
             <button
               onClick={handlePrint}
-              className="flex items-center space-x-2 px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-medium transition-colors"
+              className="flex items-center space-x-2 px-4 py-2 bg-primary-600 hover:bg-primary-700 disabled:bg-primary-400 text-white rounded-lg font-medium transition-colors"
+              disabled={isSaving}
             >
               <PrintIcon className="h-4 w-4" />
               <span>Imprimir</span>
@@ -188,6 +285,7 @@ const EditorPage: React.FC = () => {
                         value={canvasWidth / 4}
                         onChange={(e) => setCanvasWidth(parseInt(e.target.value) * 4 || 200)}
                         className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                        disabled={isSaving}
                       />
                     </div>
                     <div>
@@ -201,6 +299,7 @@ const EditorPage: React.FC = () => {
                         value={canvasHeight / 4}
                         onChange={(e) => setCanvasHeight(parseInt(e.target.value) * 4 || 120)}
                         className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                        disabled={isSaving}
                       />
                     </div>
                   </div>
@@ -218,6 +317,7 @@ const EditorPage: React.FC = () => {
                             setCanvasHeight(preset.height * 4);
                           }}
                           className="p-2 text-xs border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors"
+                          disabled={isSaving}
                         >
                           {preset.name}
                           <br />
@@ -297,6 +397,22 @@ const EditorPage: React.FC = () => {
             </div>
           </motion.div>
         )}
+
+        {/* Loading Indicator */}
+        {isSaving && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            className="mt-4 p-3 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-lg"
+          >
+            <div className="flex items-center space-x-3">
+              <div className="w-5 h-5 border-2 border-primary-600 border-t-transparent rounded-full animate-spin"></div>
+              <span className="text-primary-700 dark:text-primary-300 font-medium">
+                Guardando plantilla...
+              </span>
+            </div>
+          </motion.div>
+        )}
       </div>
 
       {/* Canvas Editor */}
@@ -306,6 +422,7 @@ const EditorPage: React.FC = () => {
           height={canvasHeight}
           onSave={handleSave}
           initialData={currentTemplate?.elements}
+          disabled={isSaving}
         />
       </div>
     </div>
