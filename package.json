@@ -23,7 +23,9 @@
     "zustand": "^4.4.7",
     "clsx": "^2.0.0",
     "react-hot-toast": "^2.4.1",
-    "framer-motion": "^10.16.16"
+    "framer-motion": "^10.16.16",
+    "react-color": "^2.19.3",
+    "@types/react-color": "^3.0.6"
   },
   "devDependencies": {
     "@eslint/js": "^9.9.1",
