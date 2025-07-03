@@ -54,7 +54,7 @@
 
 1. **Clonar el repositorio**
 ```bash
-git clone https://github.com/tu-usuario/thermal-print-pro.git
+git clone https://github.com/KevPatterson/SaaS.git
 cd thermal-print-pro
 ```
 
